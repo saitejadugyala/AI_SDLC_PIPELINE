@@ -88,6 +88,13 @@ MAX_UPLOAD_BYTES = int(_env("MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 MAX_UNCOMPRESSED_BYTES = int(_env("MAX_UNCOMPRESSED_BYTES", str(100 * 1024 * 1024)))
 MAX_ZIP_ENTRIES = int(_env("MAX_ZIP_ENTRIES", "5000"))
 
+# ---------- AML RAG specific ----------
+AML_RAG_INGEST_PATH = _path("AML_RAG_INGEST_PATH", ROOT_DIR / "aml_rag_data")
+AML_RAG_CHUNK_SIZE = int(_env("AML_RAG_CHUNK_SIZE", "512"))
+AML_RAG_CHUNK_OVERLAP = int(_env("AML_RAG_CHUNK_OVERLAP", "50"))
+AML_RAG_VECTORSTORE_PATH = _path("AML_RAG_VECTORSTORE_PATH", ROOT_DIR / "aml_rag_vectordb")
+AML_RAG_ENABLED = (_env("AML_RAG_ENABLED", "false") or "").lower() == "true"
+
 
 class ConfigError(RuntimeError):
     pass
@@ -107,3 +114,31 @@ def require_web_config() -> None:
 
 def oauth_configured() -> bool:
     return bool(GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET)
+
+
+def load_aml_rag_config() -> dict:
+    """Return AML RAG related settings as a configuration dictionary."""
+    return {
+        "ingest_path": AML_RAG_INGEST_PATH,
+        "chunk_size": AML_RAG_CHUNK_SIZE,
+        "chunk_overlap": AML_RAG_CHUNK_OVERLAP,
+        "vectorstore_path": AML_RAG_VECTORSTORE_PATH,
+        "enabled": AML_RAG_ENABLED,
+    }
+
+
+def validate_aml_config_settings() -> None:
+    """Validate AML RAG configuration to ensure necessary parameters are correct and present.
+    Raises ConfigError if validation fails."""
+    if AML_RAG_ENABLED:
+        p = Path(AML_RAG_INGEST_PATH)
+        if not p.exists() or not p.is_dir():
+            raise ConfigError(f"AML_RAG_INGEST_PATH '{AML_RAG_INGEST_PATH}' does not exist or is not a directory.")
+        if AML_RAG_CHUNK_SIZE <= 0:
+            raise ConfigError(f"AML_RAG_CHUNK_SIZE must be positive, got {AML_RAG_CHUNK_SIZE}.")
+        if not (0 <= AML_RAG_CHUNK_OVERLAP < AML_RAG_CHUNK_SIZE):
+            raise ConfigError(f"AML_RAG_CHUNK_OVERLAP must be non-negative and less than chunk size, got {AML_RAG_CHUNK_OVERLAP}.")
+        vs_path = Path(AML_RAG_VECTORSTORE_PATH)
+        if not vs_path.exists():
+            # Could be created later, so optional warning could be logged elsewhere
+            pass
