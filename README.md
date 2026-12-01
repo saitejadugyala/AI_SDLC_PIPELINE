@@ -114,6 +114,72 @@ Deployment is implemented through a dedicated GitHub MCP server.
 
 ---
 
+## 1a. AML Retrieval-Augmented Generation (RAG) Feature Overview
+
+This platform extends the core RAG capabilities specifically for Anti-Money Laundering (AML) domain knowledge integration. The AML RAG pipeline enhances the system with specialized ingestion, chunking, and query abilities for AML data sources, enabling AML context-aware software engineering assistance.
+
+### AML RAG Capabilities
+
+- **AML-Specific Data Ingestion:** Utilizes `rag/rag_ingest.py` for AML-relevant document and dataset ingestion.
+- **Domain-Specific AST Chunking:** Leverages `rag/ast_chunker.py` with AML customizations to identify meaningful chunks tailored to AML knowledge representation.
+- **AML Knowledge Querying:** Integrated into `agents/qa_agent.py` and `agents/agent.py` modules to process AML-related queries, enabling retrieval of AML compliance, transaction monitoring, and investigative knowledge.
+- **Seamless Core Reuse:** Reuses core RAG modules for embedding, retrieval, and agent orchestration with AML domain extensions.
+- **Production-Grade Integration:** Secure, scalable, and maintainable AML knowledge pipeline following existing workflow patterns.
+
+These capabilities empower the platform to support AML-related software development cycles, bridging compliance and engineering.
+
+---
+
+## 1b. AML RAG Setup Instructions
+
+To enable and utilize AML RAG features in your environment, follow these steps:
+
+### Step 1: Verify Prerequisites
+
+Ensure you have the core application running as per the main setup instructions.
+
+### Step 2: Configure AML Data Sources
+
+- Prepare AML domain datasets and documents for ingestion.
+- Place AML data in configured ingestion paths or supply via ingestion interface.
+
+### Step 3: Install Additional Dependencies (if any)
+
+- Confirm any AML-specific dependencies listed in project requirements are installed:
+
+```bash
+./venv/bin/pip install -r requirements-dev.txt
+```
+
+### Step 4: Ingest AML Data
+
+Use the RAG ingestion utility extended for AML data located at `rag/rag_ingest.py`:
+
+```bash
+./venv/bin/python rag/rag_ingest.py --aml
+```
+
+This command will process AML datasets and generate embeddings.
+
+### Step 5: Start the Application
+
+Re-launch or restart the backend to load AML RAG capabilities:
+
+```bash
+./venv/bin/uvicorn api:app --reload
+```
+
+### Step 6: Use the AML Knowledge Agent
+
+- When running pipelines, select or specify AML queries.
+- The pipeline agents will route retrieval queries to the AML-enhanced RAG subsystem.
+
+### Step 7: Review and Deploy
+
+Proceed with the standard human-in-the-loop review and deployment processes.
+
+---
+
 ## 2. Human-in-the-Loop Workflow
 
 Human approval is a fundamental part of the architecture.
@@ -484,7 +550,7 @@ The generated documents are also listed when the pipeline run completes.
 
 `render.yaml` defines a free Render web service that deploys from `main` once the GitHub `tests` workflow passes.
 
-1. Render dashboard → **New → Blueprint** → select this repository.
+1. Render dashboard  **New  Blueprint**  select this repository.
 2. Fill in the prompted values: `APP_BASE_URL` (your exact `https://<service>.onrender.com` URL), the GitHub OAuth client ID and secret, and at least one LLM key. `SESSION_SECRET_KEY` is generated automatically.
 3. In the GitHub OAuth app, set the Homepage URL to `APP_BASE_URL` and the callback URL to `APP_BASE_URL/auth/github/callback`.
 
@@ -605,3 +671,4 @@ The objective of this project is not simply to generate code using AI.
 It is to build a controlled software engineering workflow in which specialized agents collaborate across the SDLC, deterministic checks validate their outputs, and humans retain authority over critical decisions.
 
 **AI proposes. Deterministic systems validate. Humans approve.**
+

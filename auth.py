@@ -8,13 +8,13 @@ Flow:
                                  the user's profile, upsert a users row,
                                  and store user_id in a signed session cookie.
 
-Each user's own GitHub access token is stored in the users table — this is
+Each user's own GitHub access token is stored in the users table 00this is
 what replaces the single shared GITHUB_PAT everywhere Deploy touches GitHub.
 When a logged-in user triggers Deploy, look up their token by session
 user_id instead of reading a hardcoded env var.
 
 Scope requested is 'public_repo' (matches the public-repos-only decision
-made earlier) — not 'repo', which would also grant private repo access.
+made earlier) 0not 'repo', which would also grant private repo access.
 """
 
 import logging
@@ -42,10 +42,40 @@ router = APIRouter()
 CANONICAL_HOST = urlparse(APP_BASE_URL).netloc.lower()
 
 
+# Authorization and authentication helpers for AML RAG access
+
+AML_PERMISSION = "access_aml_rag"
+
+
+def authorize_aml_access(request: Request) -> None:
+    """Raise 403 if the user is not authorized to access AML RAG resources."""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if not user_has_aml_permission(user):
+        raise HTTPException(status_code=403, detail="User not authorized for AML RAG access")
+
+
+def user_has_aml_permission(user: dict) -> bool:
+    """Placeholder for real authorization logic.
+    Extend user model or roles as needed."""
+    # For now, allow all authenticated users to access AML RAG
+    # TODO: implement real permission checking based on user roles or flags
+    return True
+
+
+def authenticate_aml_user(request: Request) -> dict:
+    """Return current authenticated user, or raise 401."""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
 def wrong_host_redirect(request: Request) -> RedirectResponse | None:
     """GitHub always returns to APP_BASE_URL. If the user started on another
     host (127.0.0.1 vs localhost), the state cookie lives on the wrong host and
-    the callback fails with a state mismatch — so send them to the canonical
+    the callback fails with a state mismatch 0so send them to the canonical
     host first."""
     host = (request.headers.get("host") or "").lower()
     if host and host != CANONICAL_HOST:
@@ -65,9 +95,9 @@ def _login_error(reason: str) -> RedirectResponse:
 
 def init_auth_db():
     if not config.oauth_configured():
-        # Don't crash the whole app (and every test) — login returns 503 with
+        # Don't crash the whole app (and every test) 0login returns 503 with
         # setup instructions instead.
-        logger.warning("GITHUB_OAUTH_CLIENT_ID / GITHUB_OAUTH_CLIENT_SECRET not set — GitHub login is disabled.")
+        logger.warning("GITHUB_OAUTH_CLIENT_ID / GITHUB_OAUTH_CLIENT_SECRET not set 0GitHub login is disabled.")
     conn = sqlite3.connect(DB_PATH)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -94,7 +124,7 @@ def get_user_by_id(user_id: int) -> dict | None:
 
 def get_current_user(request: Request) -> dict | None:
     """Call this from any route that needs to know who's logged in.
-    Returns None if there's no valid session — caller decides whether
+    Returns None if there's no valid session 0caller decides whether
     that's an error (401) or just means 'show the logged-out view'."""
     user_id = request.session.get("user_id")
     if not user_id:

@@ -1,13 +1,13 @@
 """
 RAG ingestion and retrieval for Foundry's "understand this repo" feature.
 
-Chunking is AST-aware (see ast_chunker.py) — splits on real function/class
+Chunking is AST-aware (see ast_chunker.py)  splits on real function/class
 boundaries using tree-sitter, not arbitrary character counts. Falls back to
 a plain sliding character window only for languages without a tree-sitter
 grammar available, or files that fail to parse.
 
 Vectors are stored as JSON float lists in a normal SQLite table, and
-similarity search is cosine similarity computed in Python at query time —
+similarity search is cosine similarity computed in Python at query time 
 not a real vector index. This is genuinely fine at hundreds-to-low-thousands
 of chunks (one repo's worth); a real vector index (pgvector) is the right
 upgrade once that stops being true, not before.
@@ -171,7 +171,8 @@ def answer_question(repo_full_name: str, question: str) -> dict:
     prompt = (
         f"You are answering a question about the codebase '{repo_full_name}' using only the "
         f"code excerpts below. If the excerpts don't contain enough information to answer "
-        f"confidently, say so instead of guessing.\n\n"
+        f"confidently, say so instead of guessing."
+        "\n\n"
         f"CODE EXCERPTS:\n{context_block}\n\n"
         f"QUESTION: {question}"
     )
@@ -187,3 +188,97 @@ def answer_question(repo_full_name: str, question: str) -> dict:
         "answer": answer,
         "sources": [{"path": c["path"], "name": c.get("name"), "score": round(c["score"], 3)} for c in chunks],
     }
+
+
+# --- AML-specific ingestion functionality ---
+
+def validate_aml_source_format(source: dict) -> bool:
+    """Validate the AML source format before ingestion; raise ValueError if invalid."""
+    required_keys = {"aml_id", "aml_type", "content"}
+    if not isinstance(source, dict):
+        raise ValueError("AML source must be a dict")
+    missing = required_keys - set(source.keys())
+    if missing:
+        raise ValueError(f"AML source missing required keys: {missing}")
+    if not isinstance(source["content"], str):
+        raise ValueError("AML source 'content' must be a string")
+    if source["aml_type"] not in {"transaction", "customer_info", "watchlist_entry"}:
+        raise ValueError(f"Unknown AML source aml_type: {source['aml_type']}")
+    return True
+
+
+def ingest_aml_documents(aml_docs: list[dict], aml_repo_name: str) -> dict:
+    """
+    Ingest AML-specific documents using chunking and embedding.
+
+    aml_docs: List of dicts, each with at least 'aml_id', 'aml_type', 'content'.
+    aml_repo_name: Logical name to store AML docs under in rag_chunks.repo.
+
+    Returns dict with counts and model used.
+    """
+    records = []  # (aml_id, chunk_index, chunk_dict)
+
+    for doc in aml_docs:
+        validate_aml_source_format(doc)
+        # We chunk AML documents by sliding window fallback chunker for simplicity
+        chunks = fallback_char_chunks(doc["content"])
+        for i, chunk in enumerate(chunks):
+            # Add AML metadata to chunk
+            chunk_meta = chunk.copy()
+            # Embed aml_id and aml_type with path to track source
+            chunk_meta["aml_id"] = doc["aml_id"]
+            chunk_meta["aml_type"] = doc["aml_type"]
+            records.append((doc["aml_id"], i, chunk_meta))
+
+    if not records:
+        return {"documents_processed": len(aml_docs), "chunks_stored": 0}
+
+    model = embedding_model()
+    vectors = []
+    for batch_start in range(0, len(records), EMBED_BATCH_SIZE):
+        batch = records[batch_start:batch_start + EMBED_BATCH_SIZE]
+        vectors.extend(_embed_batch([r[2]["content"] for r in batch]))
+
+    conn = sqlite3.connect(DB_PATH)
+    # Remove old AML chunks before ingestion
+    conn.execute("DELETE FROM rag_chunks WHERE repo = ?", (aml_repo_name,))
+    for (aml_id, chunk_index, chunk), vector in zip(records, vectors):
+        # Store aml_id and aml_type in 'name' and 'node_type' fields respectively for AML
+        conn.execute(
+            """INSERT INTO rag_chunks
+               (repo, path, chunk_index, content, embedding, node_type, name, start_line, end_line, embed_model)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (aml_repo_name, aml_id, chunk_index, chunk["content"], json.dumps(vector),
+             chunk.get("aml_type"), chunk.get("aml_id"), None, None, model),
+        )
+    conn.commit()
+    conn.close()
+
+    return {"documents_processed": len(aml_docs), "chunks_stored": len(records), "embedding_model": model}
+
+
+def process_aml_document_stream(stream, aml_repo_name: str) -> dict:
+    """
+    Process a stream (iterable) of AML documents, ingesting them in batches.
+    Each streamed item must be a dict suitable as an AML document.
+    """
+    batch = []
+    batch_size = EMBED_BATCH_SIZE * 5  # arbitrary batching size for efficient ingest
+    total_docs = 0
+    total_chunks = 0
+
+    for doc in stream:
+        batch.append(doc)
+        if len(batch) >= batch_size:
+            result = ingest_aml_documents(batch, aml_repo_name)
+            total_docs += result.get("documents_processed", 0)
+            total_chunks += result.get("chunks_stored", 0)
+            batch.clear()
+
+    # ingest remaining if any
+    if batch:
+        result = ingest_aml_documents(batch, aml_repo_name)
+        total_docs += result.get("documents_processed", 0)
+        total_chunks += result.get("chunks_stored", 0)
+
+    return {"documents_processed": total_docs, "chunks_stored": total_chunks}

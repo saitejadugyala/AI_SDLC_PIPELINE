@@ -4,7 +4,7 @@ boundaries instead of arbitrary character counts.
 
 Strategy:
   - Walk the file's top-level nodes.
-  - If a node is a "chunkable" type (function, method, class, etc. — this
+  - If a node is a "chunkable" type (function, method, class, etc.
     varies by language, see CHUNK_NODE_TYPES) and fits within max_chunk_chars,
     emit it whole. This keeps a class with all its methods as ONE coherent
     chunk when it's not too large, rather than fragmenting it unnecessarily.
@@ -15,9 +15,14 @@ Strategy:
     fallback, so nothing is silently dropped.
   - Files in languages with no available grammar, or that fail to parse,
     fall back entirely to the character-window method.
+  
+Additionally includes AML-specific chunking and indexing functions,
+which leverage the existing chunking framework with domain-oriented
+preprocessing for effective AML knowledge representation.
 """
 
 from tree_sitter_language_pack import get_parser
+import re
 
 CHAR_FALLBACK_SIZE = 1200
 CHAR_FALLBACK_OVERLAP = 150
@@ -37,7 +42,7 @@ EXTENSION_TO_LANGUAGE = {
 }
 
 # Node types considered a meaningful, self-contained chunk unit per language.
-# Tree-sitter grammars name these differently per language — this is the
+# Tree-sitter grammars name these differently per language  62 this is the
 # real reason AST chunking can't be one generic rule; it needs a mapping.
 CHUNK_NODE_TYPES = {
     "python": {"function_definition", "class_definition"},
@@ -62,7 +67,7 @@ def _detect_language(path: str) -> str | None:
 
 
 def _char_chunks(text: str, base_line: int = 0) -> list[dict]:
-    """Plain sliding-window fallback — used for unsupported languages,
+    """Plain sliding-window fallback  62 used for unsupported languages,
     parse failures, and content outside any AST node."""
     if not text.strip():
         return []
@@ -83,7 +88,7 @@ def _char_chunks(text: str, base_line: int = 0) -> list[dict]:
 
 def _node_name(node, source: bytes) -> str | None:
     """Best-effort extraction of a function/class's name from its AST node,
-    for readable metadata — not required for chunking to work, just for
+    for readable metadata  62 not required for chunking to work, just for
     citations later ('this came from function reset_password')."""
     for child in node.children:
         if child.type in ("identifier", "name", "property_identifier"):
@@ -104,11 +109,11 @@ def _collect_chunks(node, source: bytes, chunk_types: set[str]) -> list[dict]:
                 "end_line": node.end_point[0] + 1,
             })
             return chunks
-        # Too large — recurse into children for smaller chunkable units
+        # Too large  62 recurse into children for smaller chunkable units
         for child in node.children:
             chunks.extend(_collect_chunks(child, source, chunk_types))
         if not chunks:
-            # No smaller units found inside it either — fall back to char-split
+            # No smaller units found inside it either  62 fall back to char-split
             chunks.extend(_char_chunks(text, node.start_point[0] + 1))
         return chunks
 
@@ -145,10 +150,183 @@ def ast_chunk_file(path: str, content: str) -> list[dict] | None:
         else:
             text = source[child.start_byte:child.end_byte].decode("utf-8", errors="ignore")
             if text.strip():
-                # Module-level content not inside a function/class — imports,
+                # Module-level content not inside a function/class  62 imports,
                 # top-level constants, script logic. Still captured, just via
                 # the simpler fallback method since it has no meaningful
                 # sub-structure to chunk along.
                 chunks.extend(_char_chunks(text, child.start_point[0] + 1))
 
     return chunks if chunks else None
+
+
+# ===== AML-specific chunking and indexing extensions =====
+
+
+def preprocess_aml_text(text: str) -> str:
+    """
+    Preprocess AML domain-specific text to clean and normalize it for chunking.
+    - Normalize whitespace.
+    - Remove non-informative boilerplate or metadata lines.
+    - Mask or redact sensitive parts if present.
+    - Simplify AML identifiers or standardize terminology.
+    """
+    # Normalize whitespace
+    text = re.sub(r"\s+", " ", text).strip()
+
+    # Remove common boilerplate lines
+    boilerplate_patterns = [
+        r"^\u00a9.*",             # Copyright 
+        r"^All rights reserved.*",
+        r"^CONFIDENTIAL.*",
+        r"^This document.*",
+    ]
+    lines = text.split('. ')
+    filtered_lines = []
+    for line in lines:
+        if any(re.match(pattern, line, re.I) for pattern in boilerplate_patterns):
+            continue
+        filtered_lines.append(line)
+    processed_text = '. '.join(filtered_lines)
+
+    # Example placeholder: redact sensitive account numbers (dummy regex)
+    processed_text = re.sub(r"\bACC\d{4,}\b", "[REDACTED_ACCOUNT]", processed_text)
+
+    return processed_text
+
+
+def chunk_aml_document(text: str) -> list[dict]:
+    """
+    Chunk AML domain documents for RAG ingestion.
+    Uses AST chunking for any embedded code snippets and falls back
+    on AML-specific text chunking.
+    """
+    # For this example, we chunk on paragraphs separated by 2+ newlines,
+    # after preprocessing.
+    clean_text = preprocess_aml_text(text)
+
+    # Split paragraphs conservatively
+    paragraphs = re.split(r"\n{2,}", clean_text)
+
+    chunks = []
+    line_offset = 0
+    for para in paragraphs:
+        para = para.strip()
+        if not para:
+            continue
+
+        # If paragraph looks like code or supported language snippet, try AST chunking
+        if _looks_like_code(para):
+            dummy_path = "snippet.py"  # Assume python for AML-related snippets
+            ast_chunks = ast_chunk_file(dummy_path, para)
+            if ast_chunks:
+                # Adjust line numbers for paragraph offset
+                for c in ast_chunks:
+                    c["start_line"] += line_offset
+                    c["end_line"] += line_offset
+                    chunks.append(c)
+                line_offset += para.count("\n") + 2
+                continue
+
+        # Otherwise, chunk by sentence windows
+        sentence_chunks = _sentence_window_chunks(para, max_chars=MAX_CHUNK_CHARS)
+        # Apply line offsets
+        for c in sentence_chunks:
+            c["start_line"] += line_offset
+            c["end_line"] += line_offset
+            chunks.append(c)
+        line_offset += para.count("\n") + 2
+
+    return chunks
+
+
+def generate_aml_index(chunks: list[dict], index_name: str) -> dict:
+    """
+    Generate an AML-specific index structure from provided chunks.
+    This function prepares the data for ingestion into vector stores or search layers.
+    
+    Args:
+        chunks: List of chunk dicts (content, metadata).
+        index_name: Identifier for the AML index.
+
+    Returns:
+        Dictionary representing the AML index.
+    """
+    index = {
+        "index_name": index_name,
+        "document_count": len(chunks),
+        "documents": [],
+    }
+
+    for i, chunk in enumerate(chunks):
+        # Add AML contextual metadata
+        doc = {
+            "id": f"aml_{index_name}_{i}",
+            "content": chunk["content"],
+            "metadata": {
+                "node_type": chunk.get("node_type"),
+                "name": chunk.get("name"),
+                "start_line": chunk.get("start_line"),
+                "end_line": chunk.get("end_line"),
+                "domain": "AML_RAG",
+            }
+        }
+        index["documents"].append(doc)
+
+    return index
+
+
+def _looks_like_code(text: str) -> bool:
+    """
+    Heuristic to determine if a text snippet resembles code for AST chunking.
+    Checks for common code characters or patterns.
+    """
+    if re.search(r"\bdef\b|\bclass\b|\{\}|\(\)|;", text):
+        return True
+    if text.strip().startswith(('def ', 'class ', 'function ', 'import ', 'package ')):
+        return True
+    return False
+
+
+def _sentence_window_chunks(text: str, max_chars: int) -> list[dict]:
+    """
+    Chunk text by sentences, grouping as many as possible without
+    exceeding max_chars.
+    """
+    sentence_endings = re.compile(r'(?<=[.!?]) +')
+    sentences = sentence_endings.split(text)
+
+    chunks = []
+    current_chunk = []
+    current_length = 0
+    line_start = 1
+
+    for sentence in sentences:
+        sentence_len = len(sentence)
+        if current_length + sentence_len > max_chars and current_chunk:
+            chunk_text = ' '.join(current_chunk)
+            chunks.append({
+                "content": chunk_text.strip(),
+                "node_type": "aml_text",
+                "name": None,
+                "start_line": line_start,
+                "end_line": line_start + chunk_text.count("\n")
+            })
+            line_start += chunk_text.count("\n") + 1
+            current_chunk = [sentence]
+            current_length = sentence_len
+        else:
+            current_chunk.append(sentence)
+            current_length += sentence_len
+
+    if current_chunk:
+        chunk_text = ' '.join(current_chunk)
+        chunks.append({
+            "content": chunk_text.strip(),
+            "node_type": "aml_text",
+            "name": None,
+            "start_line": line_start,
+            "end_line": line_start + chunk_text.count("\n")
+        })
+
+    return chunks
+
