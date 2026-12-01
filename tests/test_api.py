@@ -50,7 +50,7 @@ def bob():
 
 @pytest.fixture(autouse=True)
 def fake_repo_permissions(monkeypatch):
-    """Deploy-target permission check against GitHub — MOCKED. Repos named
+    """Deploy-target permission check against GitHub 	6 MOCKED. Repos named
     '*/readonly' or '*/secret' are rejected like GitHub would."""
     from fastapi import HTTPException
     checked = []
@@ -67,7 +67,7 @@ def fake_repo_permissions(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fake_repo_fetch(monkeypatch):
-    """Selecting a deploy repo auto-fetches its files — MOCKED here."""
+    """Selecting a deploy repo auto-fetches its files 	6 MOCKED here."""
     monkeypatch.setattr(api, "fetch_github_codebase", lambda repo, token=None: {
         "root_path": f"github:{repo}", "file_tree": ["app.py"], "file_previews": {},
         "file_full_contents": {"app.py": "x = 1\n"}})
@@ -105,7 +105,7 @@ def test_pipeline_endpoints_require_login(fake):
     assert c.post("/pipeline/start", json={"request_text": "x"}).status_code == 401
     assert c.post("/pipeline/abc/resume", json={"approved": True}).status_code == 401
     assert c.get("/pipeline").status_code == 401
-    assert c.post("/codebase/upload", files={"file": ("a.zip", b"x")}).status_code == 401
+    assert c.post("/codebase/upload", files={"file": ("a.zip", b"x")} ).status_code == 401
     assert c.get("/rag/status", params={"repo_full_name": "a/b"}).status_code == 401
 
 
@@ -255,9 +255,9 @@ def test_upload_rejects_zip_slip_and_zip_bomb(alice, monkeypatch):
 
 def test_upload_temp_dirs_are_cleaned(alice):
     import glob, tempfile
-    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "codebase_upload_*")))
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "codebase_upload_*") ))
     alice.post("/codebase/upload", files={"file": ("p.zip", _zip({"a.py": "1"}))})
-    after = set(glob.glob(os.path.join(tempfile.gettempdir(), "codebase_upload_*")))
+    after = set(glob.glob(os.path.join(tempfile.gettempdir(), "codebase_upload_*") ))
     assert after <= before
 
 
@@ -374,3 +374,55 @@ def test_repos_lists_public_only(monkeypatch):
     r = client_for(create_user(2051, "lister")).get("/repos")
     assert r.json() == {"repos": [{"full_name": "u/pub", "private": False}]}
     assert captured["params"]["visibility"] == "public"
+
+
+# ---------------------------------------------------------------- AML RAG API tests
+
+def test_aml_rag_api_endpoints(alice):
+    # Check AML RAG status endpoint without login fails
+    c = client_for()
+    r = c.get("/aml/rag/status", params={"repo_full_name": "o/repo"})
+    assert r.status_code == 401
+
+    # With login, check status returns JSON with expected keys
+    r = alice.get("/aml/rag/status", params={"repo_full_name": "o/repo"})
+    assert r.status_code == 200
+    data = r.json()
+    assert "status" in data
+
+    # Test starting AML RAG ingestion without required JSON keys fails
+    r = alice.post("/aml/rag/ingest", json={})
+    assert r.status_code == 422
+
+    # Test ingest with minimal valid data responds with 200 and ingestion status
+    ingest_payload = {"repo_full_name": "o/repo", "branch": "main"}
+    r = alice.post("/aml/rag/ingest", json=ingest_payload)
+    assert r.status_code == 200
+    data = r.json()
+    assert "ingested" in data
+
+    # Test AML RAG query endpoint performs query and returns answers
+    query_payload = {"repo_full_name": "o/repo", "query": "What is AML?"}
+    r = alice.post("/aml/rag/query", json=query_payload)
+    assert r.status_code == 200
+    resp = r.json()
+    assert "answers" in resp
+
+
+def test_aml_api_authentication():
+    anon = client_for()
+
+    # AML RAG endpoints require authentication
+    endpoints = [
+        ("get", "/aml/rag/status"),
+        ("post", "/aml/rag/ingest"),
+        ("post", "/aml/rag/query"),
+    ]
+
+    for method, url in endpoints:
+        client = anon
+        if method == "get":
+            r = client.get(url, params={"repo_full_name": "o/repo"})
+        else:
+            r = client.post(url, json={})
+        assert r.status_code == 401
